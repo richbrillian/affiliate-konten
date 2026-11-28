@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Gambar AI Dito</title>
+<style>
+:root{--brand:#8e44ad;--bg:#fff;--fg:#222;--line:#e5e5e5}
+@media (prefers-color-scheme:dark){:root{--bg:#18191a;--fg:#e4e6eb;--line:#333}}
+body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:14px}
+h1{font-size:17px;margin:0 0 6px}
+#st{padding:10px;border-radius:8px;background:rgba(142,68,173,.1);margin:8px 0;white-space:pre-line}
+pre{white-space:pre-wrap;font:12px/1.4 system-ui;border:1px solid var(--line);border-radius:8px;padding:8px;max-height:200px;overflow:auto}
+</style>
+</head>
+<body>
+<h1>Gambar AI (Gemini)</h1>
+<div id="st">Memuat produk…</div>
+<pre id="teks" hidden></pre>
+<script>
+// Popup ini dibuka bookmark "Gambar AI" di gemini.google.com.
+const HOOK = "https://script.google.com/macros/s/AKfycbxajhRWJAg44dFUjw73Kux8JnqVh6VFt_L0248X9iB3Y0UqCq2uSTN14565EodNPJLi/exec";
+const GM = "https://gemini.google.com";
+const $ = id => document.getElementById(id);
+const st = t => $("st").textContent = t;
+function blobDari(m) {
+  const b = atob(m.b64), u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  return new Blob([u], { type: m.mime });
+}
+(async () => {
+  if (!window.opener) { st("Halaman ini harus dibuka dari bookmark di Gemini."); return; }
+  try {
+    const r = await fetch(HOOK + "?gambar=1", { cache: "no-store" });
+    const d = await r.json();
+    if (d.gagal) throw new Error(d.gagal);
+    if (d.kosong) { st("Tidak ada produk yang menunggu gambar."); window.opener.postMessage({ type: "gambar-kosong" }, GM); return; }
+    $("teks").hidden = false; $("teks").textContent = `Kode ${d.kode}: ${d.nama}\n\n${d.prompt}`;
+    window.opener.postMessage({ type: "gambar", kode: d.kode, nama: d.nama, prompt: d.prompt,
+      artis: blobDari(d.artis), produk: blobDari(d.produk) }, GM);
+    st(`Kode ${d.kode} dikirim ke Gemini. Jendela ini tertutup otomatis.`);
+    setTimeout(() => window.close(), 4000);
+  } catch (x) { st("Gagal memuat produk: " + x.message); }
+})();
+</script>
+</body>
+</html>
