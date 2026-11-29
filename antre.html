@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Antrean Posting</title>
+<style>
+:root{--bg:#fff;--fg:#222;--line:#e5e5e5}
+@media (prefers-color-scheme:dark){:root{--bg:#18191a;--fg:#e4e6eb;--line:#333}}
+body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:14px}
+h1{font-size:17px;margin:0 0 6px}
+#st{padding:10px;border-radius:8px;background:rgba(24,119,242,.1);margin:8px 0;white-space:pre-line}
+pre{white-space:pre-wrap;font:13px/1.4 system-ui;border:1px solid var(--line);border-radius:8px;padding:8px;max-height:220px;overflow:auto}
+</style>
+</head>
+<body>
+<h1 id="judul">Antrean Posting</h1>
+<div id="st">Memuat antrean…</div>
+<pre id="teks" hidden></pre>
+<script>
+// Salinan lina.html untuk akun lain. ?antre=<nama tab di sheet antrean>, ?grup=1 = mode grup.
+const HOOK = "https://script.google.com/macros/s/AKfycbxajhRWJAg44dFUjw73Kux8JnqVh6VFt_L0248X9iB3Y0UqCq2uSTN14565EodNPJLi/exec";
+const FB = "https://www.facebook.com";
+const P = new URLSearchParams(location.search);
+const ANTRE = P.get("antre");
+const GRUP = P.get("grup") === "1";
+const $ = id => document.getElementById(id);
+const st = t => $("st").textContent = t;
+let item = null;
+
+function blobDari(m) {
+  const b = atob(m.b64), u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  return new Blob([u], { type: m.mime });
+}
+
+async function tandai(status, catatan) {
+  const q = new URLSearchParams({ tandaiAntre: ANTRE, baris: item.baris });
+  if (status) q.set("status", status);
+  if (catatan) q.set("catatan", catatan);
+  await fetch(HOOK + "?" + q, { mode: "no-cors" });
+}
+
+window.addEventListener("message", async e => {
+  if (e.origin !== FB || !e.data || e.data.type !== "done" || !item) return;
+  const hari = new Date().toLocaleDateString("id-ID");
+  try {
+    if (GRUP) {
+      await tandai("", `grup ${item.namaGrup || "?"} ${hari}`);
+    } else {
+      await tandai(item.keGrup ? "profil - grup belum" : "selesai", `profil ${hari}`);
+    }
+    st("Ditandai di sheet antrean. Jendela ini tertutup otomatis.");
+  } catch (x) { st("Gagal menandai sheet: " + x.message); return; }
+  setTimeout(() => window.close(), 2500);
+});
+
+(async () => {
+  if (!ANTRE) { st("Nama antrean belum diisi."); return; }
+  $("judul").textContent = document.title = "Antrean " + ANTRE;
+  if (!window.opener) { st("Halaman ini harus dibuka dari bookmark di Facebook."); return; }
+  try {
+    const q = new URLSearchParams({ antre: ANTRE });
+    if (GRUP) q.set("grup", "1");
+    const r = await fetch(HOOK + "?" + q, { cache: "no-store" });
+    const d = await r.json();
+    if (d.gagal) throw new Error(d.gagal);
+    if (d.kosong) { st(GRUP ? "Tidak ada baris yang menunggu dibagikan ke grup." : "Antrean " + ANTRE + " kosong. Isi baris baru di sheet."); window.opener.postMessage({ type: "antre-kosong" }, FB); return; }
+    item = d;
+    $("teks").hidden = false; $("teks").textContent = d.kalimat;
+    const pesan = { type: "antre", baris: d.baris, kalimat: d.kalimat, grup: GRUP, namaGrup: d.namaGrup || "" };
+    if (d.media) pesan.blob = blobDari(d.media), pesan.nama = d.media.nama, pesan.mime = d.media.mime;
+    window.opener.postMessage(pesan, FB);
+    st(`Baris ${d.baris} dikirim ke Facebook${GRUP ? " (grup " + (d.namaGrup || "?") + ")" : ""}.\nJangan tutup jendela ini sampai Posting diklik (untuk menandai sheet).`);
+  } catch (x) { st("Gagal memuat antrean: " + x.message); }
+})();
+</script>
+</body>
+</html>
