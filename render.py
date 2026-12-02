@@ -8,6 +8,9 @@ Cara pakai di Sheet:
   - Hasil: output/<No>.mp4 + catatan di output/hasil.csv (tampil otomatis di kolom "Hasil render").
 Baris yang bahannya tidak berubah tidak dirender ulang (hemat waktu & kredit ElevenLabs).
   - config.json "hanya_no": [27] = render HANYA nomor itu (kosong/tidak ada = semua baris).
+  - config.json "tts_engine": "edge" = suara GRATIS dari Edge TTS (suara "edge_voice", kecepatan "edge_rate").
+    "elevenlabs" = ElevenLabs; kalau ElevenLabs menolak (401/402/403/429) otomatis pindah ke Edge TTS.
+  - config.json "maks_per_run": 30 = tiap run maksimal 30 video (sisanya run jam berikutnya). 0 = tanpa batas.
 
 Urutan video: Video AI -> Video saya -> foto (gambar AI, foto produk, foto lain) bergantian
 dengan gerak zoom, sampai durasi terpenuhi. Kalau tidak ada video sama sekali, langsung foto.
@@ -47,6 +50,11 @@ def artis_pool():
 THUMB_Y = 1462    # titik tengah foto produk kecil: di antara subtitle (bawah ±1360) dan kotak "Kode" (atas ±1564)
 FONT = os.getenv("FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 VOICE_ID = os.getenv("VOICE_ID") or "W98P5TTtcHAH6zHkf7ul"  # Raya Fie (ID)
+# Mesin suara: "edge" = gratis (Edge TTS), "elevenlabs" = ElevenLabs (otomatis pindah ke Edge kalau ditolak).
+TTS_ENGINE = (os.getenv("TTS_ENGINE") or CFG.get("tts_engine", "elevenlabs")).strip().lower()
+EDGE_VOICE = CFG.get("edge_voice", "id-ID-GadisNeural")   # suara wanita Indonesia; pria: id-ID-ArdiNeural
+EDGE_RATE = CFG.get("edge_rate", "+8%")                    # kecepatan bicara, mis. "+0%", "+10%"
+MAKS_PER_RUN = int(CFG.get("maks_per_run", 0) or 0)        # 0 = tanpa batas
 COL = {
     "no": "No", "nama": "Nama produk", "harga": "Harga (Rp)",
     "naskah": "Naskah suara (ElevenLabs, ±15 dtk)",
@@ -100,20 +108,68 @@ MUSIK_VOL_BARU = float(CFG.get("musik_vol_baru", 0.06))   # lama: 0.13
 SUARA_VOL_BARU = float(CFG.get("suara_vol_baru", 1.15))
 BARU_VER = "vs2"
 
+_EDGE_SIAP = False
+def _pasang_edge():
+    """Pasang paket edge-tts sekali per run (gratis, tanpa API key)."""
+    global _EDGE_SIAP
+    if _EDGE_SIAP: return
+    try:
+        import edge_tts  # noqa: F401
+        _EDGE_SIAP = True; return
+    except ImportError:
+        pass
+    err = ""
+    for extra in (["--user", "--break-system-packages"], ["--break-system-packages"], ["--user"], []):
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", *extra, "edge-tts"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            _EDGE_SIAP = True; return
+        err = r.stderr[-200:]
+    raise RuntimeError("Gagal memasang edge-tts: " + err)
+
+def tts_edge(text):
+    """Suara GRATIS dari Edge TTS, di-cache per naskah."""
+    p = CACHE / ("tts-edge-" + hashlib.md5((EDGE_VOICE + EDGE_RATE + text).encode()).hexdigest() + ".mp3")
+    if p.exists() and p.stat().st_size > 1000: return p
+    _pasang_edge()
+    kode = ("import asyncio, sys, edge_tts; "
+            "asyncio.run(edge_tts.Communicate(sys.argv[1], sys.argv[2], rate=sys.argv[3]).save(sys.argv[4]))")
+    err = ""
+    for _ in range(3):   # coba ulang kalau koneksi ke server suara putus
+        r = subprocess.run([sys.executable, "-c", kode, text, EDGE_VOICE, EDGE_RATE, str(p)],
+                           capture_output=True, text=True)
+        if r.returncode == 0 and p.exists() and p.stat().st_size > 1000:
+            return p
+        err = (r.stderr or "")[-200:]
+        if p.exists(): p.unlink()
+    raise RuntimeError("Edge TTS gagal: " + err)
+
 def tts(text, pakai_set=False):
-    """ElevenLabs TTS, di-cache per naskah -> kredit tidak terbuang."""
+    """Suara naskah. tts_engine "edge" -> Edge TTS gratis. Selain itu ElevenLabs (di-cache per naskah),
+    dan kalau ElevenLabs menolak (kuota/kunci/langganan) otomatis pindah ke Edge TTS."""
+    if TTS_ENGINE == "edge":
+        return tts_edge(text)
     model = os.getenv("TTS_MODEL") or TTS_MODEL_DEFAULT
     p = CACHE / ("tts-" + hashlib.md5((VOICE_ID + MODEL_KEY() + text + (BARU_VER if pakai_set else "")).encode()).hexdigest() + ".mp3")
     if p.exists(): return p
     key = os.environ.get("ELEVENLABS_API_KEY")
-    if not key: raise RuntimeError("Secret ELEVENLABS_API_KEY belum diisi dan kolom voice kosong.")
+    if not key:
+        print("ELEVENLABS_API_KEY kosong -> pakai Edge TTS")
+        return tts_edge(text)
+    asli = text
     if model in ("eleven_v3", "eleven_v4"): text = tag_text(text)
     payload = {"text": text, "model_id": model}
     if pakai_set: payload["voice_settings"] = VOICE_SET
     body = json.dumps(payload).encode()
     req = urllib.request.Request(f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}",
         data=body, headers={"xi-api-key": key, "Content-Type": "application/json", "Accept": "audio/mpeg"})
-    p.write_bytes(urllib.request.urlopen(req, timeout=120).read())
+    try:
+        p.write_bytes(urllib.request.urlopen(req, timeout=120).read())
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 402, 403, 429):
+            print(f"ElevenLabs menolak ({e.code}) -> pakai Edge TTS")
+            return tts_edge(asli)
+        raise
     return p
 
 EDIT_VER = "e2"           # versi gaya edit (hook, subtitle, kartu penutup)
@@ -528,7 +584,7 @@ def render(row):
 HASIL_DATA = {}
 
 def voice_for(row):
-    """Suara ElevenLabs per baris -> output/suara-<No>.mp4 (bisa didengar & tidak dibuat ulang)."""
+    """Suara per baris -> output/suara-<No>.mp4 (bisa didengar & tidak dibuat ulang)."""
     no, text = g(row, "no"), naskah_ucap(row)
     if not text: raise RuntimeError("Naskah suara (kolom L) kosong.")
     h = hashlib.md5((VOICE_ID + MODEL_KEY() + text + (BARU_VER if baru(no) else "")).encode()).hexdigest()[:12]
@@ -564,6 +620,7 @@ def main():
     semua = [r for r in semua if g(r, "no")]
     hasil = HASIL_DATA; hasil.update(load_hasil())
     hanya = {str(x) for x in CFG.get("hanya_no", [])}   # config.json "hanya_no": [27] -> hanya nomor itu
+    print("Mesin suara:", TTS_ENGINE, "(" + EDGE_VOICE + ")" if TTS_ENGINE == "edge" else "")
     # 1) Suara: dibuat untuk semua baris yang punya naskah & kolom voice kosong (sekali saja per naskah).
     for r in semua:
         if hanya and g(r, "no") not in hanya: continue
@@ -574,6 +631,9 @@ def main():
     rows = [r for r in semua if g(r, "render").lower() != "tunggu"]
     if hanya: rows = [r for r in rows if g(r, "no") in hanya]
     todo = [r for r in rows if hasil.get(g(r, "no"), {}).get("Hash") != input_hash(r)]
+    if MAKS_PER_RUN and len(todo) > MAKS_PER_RUN:
+        print(f"{len(todo)} video antre; run ini mengerjakan {MAKS_PER_RUN}, sisanya run berikutnya.")
+        todo = todo[:MAKS_PER_RUN]
     wib = timezone(timedelta(hours=7)); gagal = 0
     for r in todo:
         no = g(r, "no"); rec = hasil.setdefault(no, {"No": no})
@@ -583,6 +643,7 @@ def main():
         except Exception as e:
             gagal += 1; print("GAGAL baris", no, "-", e)
             rec.update({"Hasil": f"Gagal: {str(e)[:120]}", "Hash": ""})
+        save_hasil(hasil)   # simpan tiap video supaya hasil tidak hilang kalau run terhenti
     if not todo: print("Tidak ada baris baru yang dicentang Render.")
     save_hasil(hasil)
     if gagal: print(f"{gagal} baris gagal dirender.")
