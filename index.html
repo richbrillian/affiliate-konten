@@ -36,10 +36,10 @@ footer{text-align:center;font-size:12px;color:var(--mut);padding:0 16px 24px}
 <header>
   <h1>Cari kode dari video</h1>
   <div class="cari" style="margin-bottom:8px">
-    <input id="nama" type="search" placeholder="Cari nama produk, mis. parfum" autocomplete="off" oninput="cari()">
+    <input id="nama" type="search" placeholder="Cari kode atau nama, mis. 232 atau parfum" autocomplete="off" oninput="cari()">
   </div>
   <form class="cari" onsubmit="cari();return false">
-    <input id="q" inputmode="numeric" placeholder="Ketik kode, mis. 9" autocomplete="off">
+    <input id="q" inputmode="numeric" placeholder="Ketik kode, mis. 9" autocomplete="off" oninput="cari()">
     <button>Cari</button>
   </form>
   <div class="info">Cari nama produk atau ketik nomor kode di video, lalu ketuk produknya untuk membuka Shopee.</div>
@@ -68,9 +68,11 @@ function cari(){
   const q=document.getElementById("q").value.trim();
   const kata=document.getElementById("nama").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   let hasil=semua;
-  if(kata.length)hasil=hasil.filter(p=>kata.every(k=>p.nama.toLowerCase().includes(k)));
-  const n=parseInt(q,10);
-  if(q)hasil=isNaN(n)?hasil.filter(p=>p.nama.toLowerCase().includes(q.toLowerCase())):hasil.filter(p=>p.kode===n);
+  const angka=kata.filter(k=>/^\d+$/.test(k)),teks=kata.filter(k=>!/^\d+$/.test(k)&&k!=="kode");
+  if(angka.length===1&&!teks.length&&!q){const m=+angka[0];hasil=hasil.filter(p=>p.kode===m);tampil(hasil,m);return}
+  if(kata.length)hasil=hasil.filter(p=>kata.every(k=>k==="kode"||p.nama.toLowerCase().includes(k)||String(p.kode)===k));
+  const n=parseInt(q.replace(/\D/g,""),10);
+  if(q)hasil=isNaN(n)||!/\d/.test(q)?hasil.filter(p=>p.nama.toLowerCase().includes(q.toLowerCase())):hasil.filter(p=>p.kode===n);
   tampil(hasil,n); history.replaceState(null,"",q?"#"+q:location.pathname);
 }
 fetch("produk.json?v="+Date.now()).then(r=>r.json()).then(d=>{
